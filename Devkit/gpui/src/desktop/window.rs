@@ -1,7 +1,7 @@
 use super::{drops, field, media, stage, surface, text};
 use gpui::{
     App, AppContext, Bounds, ClipboardItem, Context, FocusHandle, InteractiveElement, IntoElement,
-    KeyDownEvent, Modifiers, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, ParentElement,
+    KeyDownEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, ParentElement,
     Render, ScrollDelta, ScrollEvent, Styled, Subscription, TaskExt, TitlebarOptions, Window, WindowBounds, WindowOptions,
     Pixels, canvas, div, px, size,
 };
@@ -129,6 +129,13 @@ fn mask(m: Modifiers) -> u32 {
     u32::from(m.shift) | u32::from(m.control) << 1 | u32::from(m.alt) << 2 | u32::from(m.platform) << 3 | u32::from(secondary(m)) << 4
 }
 
+fn shortcut(stroke: &Keystroke) -> (&str, u32) {
+    if cfg!(not(target_os = "macos")) && stroke.key == "y" && stroke.modifiers == Modifiers::control() {
+        return ("z", mask(Modifiers::control_shift()));
+    }
+    (&stroke.key, mask(stroke.modifiers))
+}
+
 fn button(b: MouseButton) -> u32 {
     match b {
         MouseButton::Left => 0,
@@ -198,6 +205,7 @@ impl Render for Screen {
             .on_key_down(cx.listener(|_, event: &KeyDownEvent, window, cx| {
                 let stroke = &event.keystroke;
                 let command = secondary(stroke.modifiers);
+                let (name, modifiers) = shortcut(stroke);
                 if event.prefer_character_input {
                     return;
                 }
@@ -207,8 +215,8 @@ impl Render for Screen {
                     } else {
                         field::paste(&cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default());
                     }
-                } else if let Some(at) = NAMED.iter().position(|n| *n == stroke.key).filter(|at| command || *at < 13) {
-                    input(|h| (h.key)(0, at as u32, mask(stroke.modifiers)));
+                } else if let Some(at) = NAMED.iter().position(|n| *n == name).filter(|at| command || *at < 13) {
+                    input(|h| (h.key)(0, at as u32, modifiers));
                 } else {
                     return;
                 }

@@ -18,6 +18,8 @@ REPLAYS = {
     "escape": (["--type", "ab", "--preedit", "にほん", "--key", "escape"], '"ab"', 2, 2, 2),
     "undo": (["--type", "a", "--preedit", "にほん", "--commit", "日本", "--key", "UNDO"], '"a"', 1, 1, 1),
     "undo-preedit": (["--type", "a", "--preedit", "にほん", "--key", "UNDO"], '"a"', 1, 1, 1),
+    "redo": (["--type", "ab", "--key", "UNDO", "--key", "UNDO", "--key", "REDO"], '"a"', 1, 1, 1),
+    "redo-preedit": (["--type", "a", "--preedit", "にほん", "--commit", "日本", "--key", "UNDO", "--key", "REDO"], '"a日本"', 3, 3, 2),
     "combining": (["--type", "e", "--commit", "\u0301", "--commit", "x"], '"e\u0301x"', 3, 3, 3),
     "emoji": (["--commit", "👨‍👩‍👧", "--commit", "😀", "--key", "backspace", "--key", "left", "--key", "right"], '"👨‍👩‍👧"', 8, 8, 3),
     "selection": (["--commit", "abc", "--key", "shift-left", "--preedit", "に", "--commit", "二"], '"ab二"', 3, 3, 2),
@@ -42,7 +44,7 @@ def replay(app):
     failed = False
     folder = pathlib.Path(app)
     program = next(p for p in (folder / "LoomDesktop.exe", folder / "LoomDesktop") if p.exists())
-    undo = "cmd-z" if sys.platform == "darwin" else "ctrl-z"
+    history = {"UNDO": "cmd-z", "REDO": "cmd-shift-z"} if sys.platform == "darwin" else {"UNDO": "ctrl-z", "REDO": "ctrl-y"}
     with tempfile.TemporaryDirectory() as work:
         trace, image = pathlib.Path(work, "trace.log"), pathlib.Path(work, "shot.png")
 
@@ -53,7 +55,7 @@ def replay(app):
             return [match for match in map(FIELD.search, lines(trace)) if match]
 
         for name, (steps, text, start, end, depth) in REPLAYS.items():
-            last = draw(["--click", "200,133", *[undo if step == "UNDO" else step for step in steps]], 1)[-1]
+            last = draw(["--click", "200,133", *[history.get(step, step) for step in steps]], 1)[-1]
             found = (last[2], int(last[3]), int(last[4]), int(last[6]))
             failed |= found != (text, start, end, depth)
             print("same" if found == (text, start, end, depth) else "DIFFERENT", name, *found)
