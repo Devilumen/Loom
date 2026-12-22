@@ -82,6 +82,7 @@ final class LoomGame2D {
     var clock = LoomFixedClock(hz: 120)
     var tickEvery = Int.max
     var fixedTicking = false
+    var declaredLayers: [String] = []
     var layerNames: [String] = []
     var worldSize: CGSize?
     var camera: Camera?
@@ -147,7 +148,11 @@ extension LoomPhysicsPlugin {
 
     func applyGameConfig(_ r: LoomRecord?) {
         let g = game
-        g.layerNames = (r?["layers"]?.asList ?? []).prefix(29).compactMap { $0.asString }
+        let declared = (r?["layers"]?.asList ?? []).prefix(29).compactMap { $0.asString }
+        if declared != g.declaredLayers {
+            g.declaredLayers = declared
+            g.layerNames = declared
+        }
         g.clock.setHz(Int(config.hz.rounded()))
         let timeScale = r?["timeScale"]?.asDouble ?? 1
         let bounded = view?.trust == .untrusted || view?.effectBudget != nil
@@ -626,6 +631,10 @@ extension LoomPhysicsPlugin {
 
     func syncTilemap(_ e: Element, origin: CGPoint) -> Bool {
         guard case let .record(r) = e.style.game, r["kind"]?.asString == "tilemap" else { return false }
+        guard view?.effectBudget == nil else {
+            recordAdmissionFailure("Tilemap", "Tilemaps are not available under an effect budget")
+            return false
+        }
         let key = ObjectIdentifier(e)
         let o = CGPoint(x: origin.x + e.style.offsetX, y: origin.y + e.style.offsetY)
         guard abs(o.x) <= 1e7, abs(o.y) <= 1e7 else {

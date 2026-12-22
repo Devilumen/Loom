@@ -23,6 +23,22 @@ final class SVGTests: XCTestCase {
         }
     }
 
+    func testClipPathOnUseMovesWithTheUse() throws {
+        let (c, _) = try vector("""
+        <svg viewBox="0 0 100 20">
+          <defs><clipPath id="half"><rect width="5" height="10"/></clipPath><rect id="box" width="10" height="10"/><symbol id="icon" viewBox="0 0 5 5"><rect width="5" height="5"/></symbol></defs>
+          <use href="#box" x="10" transform="translate(40 2)" clip-path="url(#half)"/>
+          <use href="#icon" x="10" width="10" height="10" transform="translate(60 2)" clip-path="url(#half)"/>
+        </svg>
+        """)
+        XCTAssertEqual(c.nodes.map(\.group), [true, false, true, false])
+        XCTAssertEqual(c.nodes.map(\.clip), [0, -1, 0, -1])
+        XCTAssertEqual(c.transform(c.nodes[0].transform), CGAffineTransform(translationX: 50, y: 2))
+        XCTAssertEqual(c.transform(c.nodes[1].transform), .identity)
+        XCTAssertEqual(c.transform(c.nodes[2].transform), CGAffineTransform(translationX: 70, y: 2))
+        XCTAssertEqual(c.transform(c.nodes[3].transform), CGAffineTransform(scaleX: 2, y: 2))
+    }
+
     func testInlineSvgCompilesIntoTheDocument() throws {
         let doc = try LoomCompiler.compile(##"Svg("""<svg viewBox="0 0 24 24"><path d="M2 2h20v20H2z" fill="#f00"/></svg>""").id("icon")"##)
         XCTAssertEqual(doc.vectors.count, 1)
@@ -166,6 +182,14 @@ final class SVGTests: XCTestCase {
         XCTAssertEqual(c.points[p + 2 + 4], 15, accuracy: 0.001)
         XCTAssertEqual(c.points[p + 2 + 10], 20, accuracy: 0.001)
         XCTAssertEqual(c.points[p + 2 + 11], 10, accuracy: 0.001)
+    }
+
+    func testRemLengthsSizeTheRootAndShapes() throws {
+        let (content, _) = try vector("<svg width='2rem' height='1.5rem' viewBox='0 0 64 48'><rect x='0.5rem' width='2rem' height='1rem'/></svg>")
+        XCTAssertEqual(content.width, 32)
+        XCTAssertEqual(content.height, 24)
+        XCTAssertEqual(content.nodes.count, 1)
+        XCTAssertEqual(Array(content.points), [8, 0, 40, 0, 40, 16, 8, 16])
     }
 
     func testStylesGradientsClipsAndUse() throws {
@@ -383,7 +407,7 @@ final class SVGTests: XCTestCase {
         XCTAssertEqual(SVGBuilder.absoluteLength("1in") ?? -1, 96, accuracy: 0.0001)
         XCTAssertEqual(SVGBuilder.absoluteLength("2em") ?? -1, 32, accuracy: 0.0001)
         XCTAssertEqual(SVGBuilder.absoluteLength("2ex") ?? -1, 16, accuracy: 0.0001)
-        XCTAssertNil(SVGBuilder.absoluteLength("1.5rem"))
+        XCTAssertEqual(SVGBuilder.absoluteLength("1.5rem") ?? -1, 24, accuracy: 0.0001)
         XCTAssertEqual(SVGBuilder.absoluteLength("42") ?? -1, 42, accuracy: 0.0001)
         XCTAssertNil(SVGBuilder.absoluteLength("50%"))
         XCTAssertNil(SVGBuilder.absoluteLength("badpx"))

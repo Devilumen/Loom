@@ -1,9 +1,9 @@
-use super::{field, media, stage, surface, text};
+use super::{drops, field, media, stage, surface, text};
 use gpui::{
     App, AppContext, Bounds, ClipboardItem, Context, FocusHandle, InteractiveElement, IntoElement,
     KeyDownEvent, Modifiers, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, ParentElement,
     Render, ScrollDelta, ScrollEvent, Styled, Subscription, TaskExt, TitlebarOptions, Window, WindowBounds, WindowOptions,
-    canvas, div, px, size,
+    Pixels, canvas, div, px, size,
 };
 use futures::StreamExt;
 use safer_ffi::prelude::*;
@@ -39,9 +39,64 @@ thread_local! {
     static HOOKS: Cell<Option<Hooks>> = const { Cell::new(None) };
     static PENDING: RefCell<Pending> = RefCell::default();
     static START: Instant = Instant::now();
+    static SHOWN: RefCell<Option<Shown>> = const { RefCell::new(None) };
+    static NEXT: RefCell<Option<Shown>> = const { RefCell::new(None) };
+    static STAGING: Cell<bool> = const { Cell::new(false) };
     static GENERATION: Cell<u64> = const { Cell::new(0) };
     #[cfg(feature = "capture")]
     static QUEUE: RefCell<Vec<Step>> = RefCell::default();
+}
+
+#[derive(Clone)]
+struct Shown {
+    bounds: Bounds<Pixels>,
+    scale: f32,
+    scene: stage::Scene,
+}
+
+fn stage_frame(bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) -> Option<stage::Scene> {
+    media::sweep(cx, window);
+    text::install(window.text_system().clone());
+    stage::begin(bounds);
+    let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+    surface::set_visible(window.is_visible());
+    let drawn = surface::measure(w, h);
+    if drawn {
+        hooks(|hooks| (hooks.frame)(w, h, window.scale_factor(), now()));
+    }
+    let scene = stage::end();
+    drawn.then_some(scene)
+}
+
+fn request_frame(window: &mut Window) {
+    if SHOWN.with_borrow(Option::is_none) {
+        window.refresh();
+    } else if !STAGING.replace(true) {
+        window.on_next_frame(|window, cx| {
+            STAGING.set(false);
+            advance(window, cx);
+        });
+    }
+}
+
+fn advance(window: &mut Window, cx: &mut App) {
+    let Some(shown) = SHOWN.with_borrow(Option::clone).filter(|s| s.scale == window.scale_factor()) else {
+        return window.refresh();
+    };
+    let Some(scene) = stage_frame(shown.bounds, window, cx) else { return };
+    if scene == shown.scene && !field::moved() {
+        surface::unchanged();
+        settle(window, cx);
+    } else {
+        NEXT.set(Some(Shown { scene, ..shown }));
+        window.refresh();
+    }
+}
+
+pub fn forget() {
+    SHOWN.set(None);
+    NEXT.set(None);
+    STAGING.set(false);
 }
 
 #[cfg(feature = "capture")]
@@ -96,15 +151,15 @@ pub fn settle(window: &mut Window, cx: &mut App) {
         cx.quit();
     }
     if pending.redraw && surface::request_redraw() {
-        window.refresh();
+        request_frame(window);
     }
     let Some(delay) = pending.wake else { return };
     let generation = GENERATION.get() + 1;
     GENERATION.set(generation);
     if delay <= 0.02 {
-        window.on_next_frame(move |window, _| {
+        window.on_next_frame(move |window, cx| {
             if GENERATION.get() == generation && surface::request_redraw() {
-                window.refresh();
+                advance(window, cx);
             }
         });
         return;
@@ -113,7 +168,7 @@ pub fn settle(window: &mut Window, cx: &mut App) {
         .spawn(cx, async move |cx| {
             cx.background_executor().timer(Duration::from_secs_f64(delay.min(3600.))).await;
             if GENERATION.get() == generation && surface::request_redraw() {
-                let _ = cx.update(|window, _| window.refresh());
+                let _ = cx.update(|window, _| request_frame(window));
             }
         })
         .detach();
@@ -137,7 +192,7 @@ const NAMED: [&str; 17] = [
 
 impl Render for Screen {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
+        drops::accept(div())
             .size_full()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|_, event: &KeyDownEvent, window, cx| {
@@ -164,23 +219,20 @@ impl Render for Screen {
                 field::track(div().size_full()).child(
                 canvas(
                     |bounds, window, cx| {
-                        media::sweep(cx, window);
-                        text::install(window.text_system().clone());
-                        stage::begin(bounds);
-                        let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
-                        surface::set_visible(window.is_visible());
-                        if surface::measure(w, h) {
-                            hooks(|hooks| (hooks.frame)(w, h, window.scale_factor(), now()));
-                            let scene = stage::end();
-                            surface::painted(scene.len());
-                            scene
-                        } else {
-                            stage::end()
-                        }
+                        let scale = window.scale_factor();
+                        let next = NEXT.take().filter(|n| n.bounds == bounds && n.scale == scale);
+                        let Some(scene) = next.map(|n| n.scene).or_else(|| stage_frame(bounds, window, cx)) else {
+                            SHOWN.set(None);
+                            return stage::Scene::default();
+                        };
+                        surface::painted(scene.len());
+                        SHOWN.set(Some(Shown { bounds, scale, scene: scene.clone() }));
+                        scene
                     },
                     |_, scene, window, cx| {
                         scene.paint(window);
                         listen(window);
+                        drops::listen(window);
                         field::install(window, cx);
                         window.defer(cx, settle);
                     },
@@ -193,7 +245,7 @@ impl Render for Screen {
 
 fn listen(window: &mut Window) {
     window.on_mouse_event(|e: &MouseMoveEvent, phase, window, cx| {
-        if phase.bubble() {
+        if phase.bubble() && !cx.has_active_drag() {
             let held = e.pressed_button.map_or(0, |b| button(b) + 1);
             input(|h| (h.mouse)(0, e.position.x.into(), e.position.y.into(), held, 0, mask(e.modifiers)));
             settle(window, cx);
@@ -208,7 +260,7 @@ fn listen(window: &mut Window) {
         }
     });
     window.on_mouse_event(|e: &MouseUpEvent, phase, window, cx| {
-        if phase.bubble() {
+        if phase.bubble() && !cx.has_active_drag() {
             let clicks = e.click_count as u32;
             input(|h| (h.mouse)(2, e.position.x.into(), e.position.y.into(), button(e.button), clicks, mask(e.modifiers)));
             settle(window, cx);
@@ -302,7 +354,7 @@ pub fn loom_host_run(
                 while ready.next().await.is_some() {
                     window.update(cx, |_, window, _| {
                         if surface::request_redraw() {
-                            window.refresh();
+                            request_frame(window);
                         }
                     })?;
                 }
@@ -404,6 +456,19 @@ pub fn loom_host_send_mouse(kind: u32, x: f32, y: f32, secondary: bool) {
         _ => gpui::PlatformInput::MouseUp(MouseUpEvent { button, position, modifiers, click_count: 1 }),
     };
     QUEUE.with_borrow_mut(|q| q.push(Step::Input(event)));
+}
+
+#[cfg(feature = "capture")]
+#[ffi_export]
+pub fn loom_host_send_files(x: f32, y: f32, paths: char_p::Ref<'_>, released: bool) {
+    let position = gpui::point(px(x), px(y));
+    let paths = gpui::ExternalPaths(paths.to_str().split('\n').map(Into::into).collect());
+    let last = if released { gpui::FileDropEvent::Submit { position } } else { gpui::FileDropEvent::Exited };
+    QUEUE.with_borrow_mut(|q| {
+        for event in [gpui::FileDropEvent::Entered { position, paths }, gpui::FileDropEvent::Pending { position }, last] {
+            q.push(Step::Input(gpui::PlatformInput::FileDrop(event)));
+        }
+    });
 }
 
 #[cfg(feature = "capture")]
