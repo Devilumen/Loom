@@ -107,4 +107,14 @@ struct FieldLayout {
         let found = character(at: target)
         return line + 1 < block.lines && byte(found) >= block.start(line + 1) ? edit.before(found) : found
     }
+
+    func character(under p: CGPoint) -> Int {
+        let offset = offset(p)
+        guard offset > 0 else { return 0 }
+        let below = max(0, Int((Double(p.y) - top) / max(1, block.height))) + 1
+        let before = edit.before(offset)
+        if below < block.lines, byte(offset) >= block.start(below) { return before }
+        let start = caret(before), end = caret(offset)
+        return start.minY == end.minY && p.x >= min(start.minX, end.minX) && p.x < max(start.minX, end.minX) ? before : offset
+    }
 }
