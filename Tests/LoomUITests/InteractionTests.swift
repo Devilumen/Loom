@@ -305,6 +305,24 @@ final class InteractionTests: XCTestCase {
         XCTAssertEqual(view.renderedTextSnapshot().matches("Section").count, visible)
     }
 
+    func testChangedTextDropsItsSelection() throws {
+        let window = window()
+        defer { window.close() }
+        let view = try makeView("""
+        state content = "First answer"
+        Text(content).selectable().id("body")
+        """, window: window)
+        let element = try XCTUnwrap(view.element(id: "body"))
+        view.setTextSelection(element, NSRange(location: 0, length: 5))
+        XCTAssertEqual(view.selectedText, "First")
+
+        view.runtime.set("content", .string("Other answer"))
+        view.updateNow()
+
+        XCTAssertNil(view.selectedText)
+        XCTAssertNil(view.selectedTextRange)
+    }
+
     func testSelectionSwitchesAtThePaddedBitmapLimit() throws {
         let window = window()
         defer { window.close() }
@@ -1126,6 +1144,26 @@ final class InteractionTests: XCTestCase {
         XCTAssertTrue(view.interactionProxies.isEmpty)
         window.contentView = nil
         window.close()
+    }
+
+    func testShiftClickAtTheEndOfSelectableTextIncludesTheLastLetter() throws {
+        let document = try LoomCompiler.compile("""
+        Text("alpha bravo gamma").font(size: 14).selectable().id("body")
+        """)
+        let view = LoomView(document: document, frame: CGRect(x: 0, y: 0, width: 300, height: 40))
+        view.updateNow()
+        let element = try XCTUnwrap(view.element(id: "body"))
+        let box = try XCTUnwrap(view.textBox(element))
+        let frame = view.rect(of: element)
+        let end = CGPoint(x: frame.minX + box.origins[0].x + CTLineGetOffsetForStringIndex(box.lines[0], 17, nil) - 1, y: frame.midY)
+        func mouse(_ type: NSEvent.EventType) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(with: type, location: view.convert(end, to: nil), modifierFlags: .shift, timestamp: 0,
+                                             windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        }
+        view.setTextSelection(element, NSRange(location: 0, length: 5))
+        view.mouseDown(with: try mouse(.leftMouseDown))
+        view.mouseUp(with: try mouse(.leftMouseUp))
+        XCTAssertEqual(view.selectedText, "alpha bravo gamma")
     }
 }
 

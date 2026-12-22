@@ -404,7 +404,14 @@ extension VM {
         let bytes = text.utf8
         let pattern = part.utf8
         if start == 0, LoomText.hasOneSpelling(pattern) {
-            guard let at = LoomText.find(bytes, pattern) else { return -1 }
+            let at: String.Index
+            if #available(macOS 26, *) {
+                guard let offset = LoomText.find(bytes.span, pattern.span) else { return -1 }
+                at = bytes.index(bytes.startIndex, offsetBy: offset)
+            } else {
+                guard let index = LoomText.find(bytes, pattern) else { return -1 }
+                at = index
+            }
             if LoomText.wholeMatch(in: text, at: at, length: pattern.count) {
                 return text.distance(from: text.startIndex, to: at)
             }
@@ -569,8 +576,10 @@ extension VM {
             if #available(macOS 10.15, *) {
                 return string(LoomFormatters.formatRelativeDate(Date(timeIntervalSince1970: value), relativeTo: Date(timeIntervalSince1970: reference), locale: locale, timeZone: timeZone))
             }
-            #endif
             return duration(abs(value - reference), locale: locale)
+            #else
+            return string(LoomFormatters.formatRelativeDate(Date(timeIntervalSince1970: value), relativeTo: Date(timeIntervalSince1970: reference), locale: locale, timeZone: timeZone))
+            #endif
         case .formatFileSize:
             guard value >= 0 else { return .null }
             #if canImport(Darwin)
@@ -848,28 +857,34 @@ enum LoomFormatters {
         return formatter.string(from: seconds)
     }
     #else
+    static func formatRelativeDate(_ date: Date, relativeTo reference: Date, locale: Locale, timeZone: TimeZone) -> String {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let elapsed = calendar.dateComponents([.year, .month, .weekOfMonth, .day, .hour, .minute, .second], from: reference, to: date)
+        let units: [(component: Calendar.Component, field: Date.RelativeFormatStyle.Field)] = [
+            (.year, .year), (.month, .month), (.weekOfMonth, .week), (.day, .day), (.hour, .hour), (.minute, .minute), (.second, .second),
+        ]
+        let largest = units.first { (elapsed.value(for: $0.component) ?? 0) != 0 } ?? (.second, .second)
+        let start = Date(timeIntervalSinceReferenceDate: 0)
+        calendar.timeZone = LoomDate.utc
+        let whole = calendar.date(byAdding: largest.component, value: elapsed.value(for: largest.component) ?? 0, to: start) ?? start
+        return Date.AnchoredRelativeFormatStyle(anchor: whole, allowedFields: [largest.field], presentation: .numeric, unitsStyle: .wide, locale: locale, calendar: calendar).format(start)
+    }
+
     static func formatFullDuration(_ seconds: Double, locale: Locale) -> String? {
-        var remaining = Int(seconds.rounded())
-        let units: [(length: Int, name: String)] = seconds >= 3_600 ? [(3_600, "hour"), (60, "minute"), (1, "second")] : [(60, "minute"), (1, "second")]
-        var parts: [String] = []
-        for unit in units {
-            let count = remaining / unit.length
-            remaining -= count * unit.length
-            if count > 0 { parts.append("\(count) \(unit.name)\(count == 1 ? "" : "s")") }
-        }
-        return parts.isEmpty ? "0 seconds" : parts.joined(separator: ", ")
+        Duration.seconds(Int64(seconds)).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .wide).locale(locale))
     }
 
     static func formatDuration(_ seconds: Double, locale: Locale) -> String? {
-        var remaining = Int(seconds.rounded())
-        let units: [(length: Int, suffix: String)] = [(86_400, "d"), (3_600, "h"), (60, "m"), (1, "s")]
-        var parts: [String] = []
-        for unit in units where parts.count < 2 {
-            let count = remaining / unit.length
-            remaining -= count * unit.length
-            if count > 0 { parts.append("\(count)\(unit.suffix)") }
+        let total = Int64(seconds)
+        var rest = total
+        let shown = [86_400, 3_600, 60, 1].filter { (length: Int64) in
+            defer { rest %= length }
+            return rest >= length
         }
-        return parts.isEmpty ? "0s" : parts.joined(separator: " ")
+        let smallest = shown.prefix(2).last ?? 1
+        let rounded = (total + smallest / 2) / smallest * smallest
+        return Duration.seconds(rounded).formatted(.units(allowed: [.days, .hours, .minutes, .seconds], width: .narrow).locale(locale))
     }
     #endif
 

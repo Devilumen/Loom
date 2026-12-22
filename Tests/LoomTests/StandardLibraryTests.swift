@@ -23,6 +23,31 @@ final class StandardLibraryTests: XCTestCase {
         return runtime.value(of: "out") ?? .null
     }
 
+    func testNestedColorBlendsRemainUsableAsColors() throws {
+        let nested = try eval("mixColors(mixColors(.background, .text, 0.25), mixColors(.accent, .text, 0.5, \"hsb\"), 0.75)")
+        let expected = ColorRef.mixColors(.mixColors(.token("background"), .token("text"), 0.25), .mixHSB(.token("accent"), .token("text"), 0.5), 0.75)
+        XCTAssertEqual(ColorRef(nested), expected)
+        let faded = try eval("color(mixColors(.text, mixColors(.background, .accent, 0.5), 0.25), opacity: 0.5)")
+        XCTAssertEqual(ColorRef(faded), .alpha(.mixColors(.token("text"), .mixColors(.token("background"), .token("accent"), 0.5), 0.25), 0.5))
+    }
+
+    func testNestedColorBlendsRespectBoundsAndDelimiters() {
+        let light = ColorRef.mixColors(.token("foreground"), .mixHSB(.token("accent"), .token("text"), 0.5), 0.25)
+        let themed = ColorRef.themed(light, .token("dark"))
+        XCTAssertEqual(ColorRef(string: themed.string), themed)
+        for invalid in [
+            "mix(mix(a,b,0.5),c,0.25",
+            "mix(mix(a,b,0.5,c,0.25)",
+            "mix(a,b,c,0.25)",
+            "mix(a,b,0.25)junk",
+            "mix(a,b,0.25)|c|d",
+            String(repeating: "x", count: ColorRef.maxLength + 1),
+            "mix(" + String(repeating: "x", count: ColorRef.maxMixedLength) + ",b,0.25)"
+        ] {
+            XCTAssertNil(ColorRef(string: invalid), invalid)
+        }
+    }
+
     func testCallLabelsPreserveOrdinaryArgumentsAndOrderColorChannels() throws {
         XCTAssertEqual(try eval(#"substring("abcd", from: 1, to: 3,)"#), .string("bc"))
         for name in ["color", "colour"] {
@@ -207,6 +232,28 @@ final class StandardLibraryTests: XCTestCase {
         XCTAssertEqual(try eval("relativeDate(1700000000)", env: enUTC), .null)
         XCTAssertEqual(try eval("relativeDate(253402300800, 0)", env: enUTC), .null)
         XCTAssertEqual(try eval("relativeDate(0, 253402300800)", env: enUTC), .null)
+    }
+
+    func testRelativeDatesSayWhetherTheyArePastOrFutureInTheLocale() throws {
+        let cases: [(locale: String, seconds: Int, past: String, future: String)] = [
+            ("en_US", 1, "1 second ago", "in 1 second"),
+            ("en_US", 3_600, "1 hour ago", "in 1 hour"),
+            ("en_US", 86_400, "1 day ago", "in 1 day"),
+            ("en_US", 604_800, "1 week ago", "in 1 week"),
+            ("en_US", 0, "in 0 seconds", "in 0 seconds"),
+            ("en_US", 119, "1 minute ago", "in 1 minute"),
+            ("en_US", 7_199, "1 hour ago", "in 1 hour"),
+            ("en_US", 172_799, "1 day ago", "in 1 day"),
+            ("en_US", 2_592_000, "4 weeks ago", "in 1 month"),
+            ("en_US", 31_536_000, "1 year ago", "in 11 months"),
+            ("ru_RU", 7_200, "2 часа назад", "через 2 часа"),
+            ("de_DE", 259_200, "vor 3 Tagen", "in 3 Tagen"),
+        ]
+        for (locale, seconds, past, future) in cases {
+            let env = FixedEnvironment(locale: locale, timeZoneSeconds: 0)
+            XCTAssertEqual(try eval("relativeDate(\(1_700_000_000 - seconds), 1700000000)", env: env), .string(past), "\(locale) \(seconds)")
+            XCTAssertEqual(try eval("relativeDate(\(1_700_000_000 + seconds), 1700000000)", env: env), .string(future), "\(locale) \(seconds)")
+        }
     }
 
     #if canImport(Darwin)

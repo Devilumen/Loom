@@ -60,6 +60,21 @@ final class ChildDocumentTests: XCTestCase {
         XCTAssertEqual(try makeParent(trust: .user, childTrust: .app).childView(id: "card")?.trust, .user)
     }
 
+    func testReplacingAChildDocumentShowsTheNewOne() throws {
+        let view = try makeParent()
+        let old = try XCTUnwrap(view.childView(id: "card"))
+        view.childDocuments["wallet.card"] = LoomChildDocument(document: try LoomCompiler.compile("""
+        state title = ""
+        state version = 2
+        Text(title)
+        """))
+        view.updateNow()
+        let child = try XCTUnwrap(view.childView(id: "card"))
+        XCTAssertFalse(child === old)
+        XCTAssertFalse(old.isDescendant(of: view))
+        XCTAssertEqual(child.runtime.value(of: "version"), .int(2))
+    }
+
     func testTheChildIsRemovedWithItsElement() throws {
         let view = try makeParent()
         let child = try XCTUnwrap(view.childView(id: "card"))
@@ -76,6 +91,18 @@ final class ChildDocumentTests: XCTestCase {
         view.theme = .dark
         view.updateNow()
         XCTAssertTrue(view.childView(id: "card") === child)
+        XCTAssertEqual(child.runtime.value(of: "taps"), .int(2))
+        XCTAssertEqual(child.theme.isDark, true)
+    }
+
+    func testAContextUpdateKeepsTheChildAndItsStateAndReachesIt() throws {
+        let view = try makeParent()
+        let child = try XCTUnwrap(view.childView(id: "card"))
+        XCTAssertTrue(child.runtime.handle("bump", [.int(2)]))
+        view.update(context: LoomUIContext(theme: .dark, localize: { $0 }))
+        view.updateNow()
+        XCTAssertTrue(view.childView(id: "card") === child)
+        XCTAssertTrue(child.isDescendant(of: view))
         XCTAssertEqual(child.runtime.value(of: "taps"), .int(2))
         XCTAssertEqual(child.theme.isDark, true)
     }
